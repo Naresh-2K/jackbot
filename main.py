@@ -1,0 +1,254 @@
+from datetime import datetime, time
+import os
+import subprocess
+import sys
+import time as t_mod
+from urllib.parse import parse_qs, urlparse
+from fyers_apiv3 import fyersModel
+import pytz
+import requests
+
+# ==============================
+# 🔐 CONFIGURATION & CREDENTIALS
+# ==============================
+CLIENT_ID = "ZU83F7JOUF-100"
+SECRET_KEY = "E4DNL4PWES"
+REDIRECT_URI = "http://127.0.0.1/"
+
+BOT_TOKEN = "8754288196:AAHcpS-GETRT1Ox0QzpnNJMrxoGQuStu6YM"
+CHAT_ID = "1919930783"
+
+# Define IST timezone
+IST = pytz.timezone("Asia/Kolkata")
+
+# NSE Trading Holidays for 2026 (Capital Market Segment)
+EXCHANGE_HOLIDAYS_2026 = {
+    "2026-01-26",  # Republic Day
+    "2026-03-03",  # Holi
+    "2026-03-26",  # Shri Ram Navami
+    "2026-03-31",  # Shri Mahavir Jayanti
+    "2026-04-03",  # Good Friday
+    "2026-04-14",  # Dr. Baba Saheb Ambedkar Jayanti
+    "2026-05-01",  # Maharashtra Day
+    "2026-05-28",  # Bakri Eid
+    "2026-06-26",  # Moharram
+    "2026-09-14",  # Ganesh Chaturthi
+    "2026-10-02",  # Mahatma Gandhi Jayanti
+    "2026-10-20",  # Dussehra
+    "2026-11-10",  # Diwali-Balipratipada
+    "2026-11-24",  # Prakash Gurpurb Sri Guru Nanak Dev
+    "2026-12-25",  # Christmas
+}
+
+
+def send_telegram(msg):
+  try:
+    requests.post(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+        data={"chat_id": CHAT_ID, "text": msg},
+        timeout=5,
+    )
+  except Exception as e:
+    print("❌ Telegram send failed:", e)
+
+
+def get_market_status():
+  """Checks market status for 8:00 AM to 3:30 PM IST window on trading days."""
+  now_ist = datetime.now(IST)
+  current_date_str = now_ist.strftime("%Y-%m-%d")
+  current_time = now_ist.time()
+  weekday = now_ist.weekday()  # 0 = Monday, 6 = Sunday
+
+  # 1. Check if weekend
+  if weekday >= 5:
+    return "CLOSED", "Market is closed (Weekend)."
+
+  # 2. Check if trading holiday
+  if current_date_str in EXCHANGE_HOLIDAYS_2026:
+    return "CLOSED", f"Market is closed (Trading Holiday: {current_date_str})."
+
+  # Time bounds
+  pre_market_start = time(8, 0)  # Window starts at 8:00 AM
+  market_open = time(9, 0)
+  market_close = time(15, 30)
+
+  if current_time < pre_market_start:
+    return "BEFORE_HOURS", "Before operating hours (Earlier than 08:00 AM IST)."
+  elif pre_market_start <= current_time < market_open:
+    return "PRE_MARKET", "Pre-market preparation window (08:00 AM - 09:00 AM IST)."
+  elif market_open <= current_time <= market_close:
+    return "LIVE", "Market is live."
+  else:
+    return "CLOSED", "Market has closed for the day (After 03:30 PM IST)."
+
+
+def is_token_valid():
+  if not os.path.exists("token.txt"):
+    return False
+  try:
+    with open("token.txt", "r") as f:
+      token = f.read().strip()
+    if not token:
+      return False
+
+    fyers = fyersModel.FyersModel(
+        client_id=CLIENT_ID, token=token, log_path=""
+    )
+    response = fyers.get_profile()
+    if response.get("s") == "ok" or response.get("code") == 200:
+      return True
+  except Exception as e:
+    print(f"⚠️ Token validation check failed: {e}")
+  return False
+
+
+def authenticate_via_telegram():
+  session = fyersModel.SessionModel(
+      client_id=CLIENT_ID,
+      secret_key=SECRET_KEY,
+      redirect_uri=REDIRECT_URI,
+      response_type="code",
+      grant_type="authorization_code",
+  )
+  auth_url = session.generate_authcode()
+
+  print("📤 Sending login URL to Telegram...")
+  send_telegram(
+      "🔐 **Fyers Daily Authentication Required**\n\n"
+      "1. Open this link and log in:\n"
+      f"{auth_url}\n\n"
+      "2. After logging in, copy the **full redirected URL** and reply to this"
+      " chat with it."
+  )
+
+  print("⏳ Waiting for you to reply with the redirect URL on Telegram...")
+  last_update_id = None
+  try:
+    res = requests.get(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates", timeout=5
+    ).json()
+    if res.get("ok") and res["result"]:
+      last_update_id = res["result"][-1]["update_id"]
+  except:
+    pass
+
+  while True:
+    try:
+      res = requests.get(
+          f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+          params={
+              "offset": last_update_id + 1 if last_update_id else None,
+              "timeout": 30,
+          },
+          timeout=35,
+      ).json()
+
+      if res.get("ok"):
+        for upd in res["result"]:
+          last_update_id = upd["update_id"]
+          if "message" not in upd:
+            continue
+          text = upd["message"].get("text", "").strip()
+
+          if "auth_code=" in text:
+            parsed_url = urlparse(text)
+            query_params = parse_qs(parsed_url.query)
+            if "auth_code" in query_params:
+              auth_code = query_params["auth_code"][0]
+            else:
+              auth_code = text.split("auth_code=")[1].split("&")[0]
+            return auth_code
+          elif len(text) > 20 and "=" not in text:
+            return text
+    except Exception as e:
+      print("⚠️ Polling error:", e)
+    t_mod.sleep(3)
+
+
+def main():
+  current_dir = os.path.dirname(os.path.abspath(__file__))
+  scanner_path = os.path.join(current_dir, "scanner.py")
+
+  status, reason = get_market_status()
+
+  # 1. If market is closed or before 8:00 AM, print reason and exit cleanly
+  if status in ["CLOSED", "BEFORE_HOURS"]:
+    print(f"⏳ The market is not live: {reason}")
+    print("🚪 Exiting program. Set your Task Scheduler to run at 08:00 AM.")
+    sys.exit(0)
+
+  # 2. Pre-Market Window (8:00 AM - 9:00 AM) -> Authenticate and wait for bell
+  if status == "PRE_MARKET":
+    print("🔔 Pre-market window active (08:00 - 09:00 AM). Checking token...")
+    if not is_token_valid():
+      print("🔑 Token expired or missing. Executing Telegram login routine...")
+      auth_code = authenticate_via_telegram()
+      if auth_code:
+        session = fyersModel.SessionModel(
+            client_id=CLIENT_ID,
+            secret_key=SECRET_KEY,
+            redirect_uri=REDIRECT_URI,
+            response_type="code",
+            grant_type="authorization_code",
+        )
+        session.set_token(auth_code)
+        response = session.generate_token()
+        access_token = response.get("access_token")
+        if access_token:
+          with open("token.txt", "w") as f:
+            f.write(access_token)
+          print("✅ Token saved successfully for today's session!")
+          send_telegram("✅ Token generated and saved. Waiting for 9:00 AM...")
+
+    print("⏳ System ready. Waiting for market open at 09:00 AM IST...")
+
+    # Sleep until 9:00 AM arrives
+    while True:
+      current_status, _ = get_market_status()
+      if current_status == "LIVE":
+        break
+      t_mod.sleep(15)
+
+  # 3. Live Market Hours (09:00 AM - 03:30 PM) -> Run scanner.py
+  if not is_token_valid():
+    print("🔑 Token missing during live hours. Authenticating...")
+    auth_code = authenticate_via_telegram()
+    if auth_code:
+      session = fyersModel.SessionModel(
+          client_id=CLIENT_ID,
+          secret_key=SECRET_KEY,
+          redirect_uri=REDIRECT_URI,
+          response_type="code",
+          grant_type="authorization_code",
+      )
+      session.set_token(auth_code)
+      resp = session.generate_token()
+      if resp.get("access_token"):
+        with open("token.txt", "w") as f:
+          f.write(resp.get("access_token"))
+
+  print("🚀 Market is live! Launching scanner.py...")
+  send_telegram("🚀 Market is live. Scanner started.")
+
+  process = subprocess.Popen(["python", scanner_path])
+
+  # Monitor loop: Terminate scanner the moment market closes past 3:30 PM
+  while process.poll() is None:
+    current_status, _ = get_market_status()
+    if current_status != "LIVE":
+      print("🔔 Market closed (3:30 PM). Terminating scanner process...")
+      send_telegram("🔔 Market has closed for the day. Stopping scanner.")
+      process.terminate()
+      try:
+        process.wait(timeout=5)
+      except:
+        process.kill()
+      break
+    t_mod.sleep(10)
+
+  print("👋 Program finished execution for today.")
+  sys.exit(0)
+
+
+if __name__ == "__main__":
+  main()
