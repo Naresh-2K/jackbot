@@ -11,8 +11,18 @@ client_id = "ZU83F7JOUF-100"
 with open("token.txt", "r") as f:
     access_token = f.read().strip()
 
-BOT_TOKEN = "8754288196:AAHcpS-GETRT1Ox0QzpnNJMrxoGQuStu6YM" 
-CHAT_ID = "1919930783"
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+CLIENT_ID = os.getenv("CLIENT_ID")
+SECRET_KEY = os.getenv("SECRET_KEY")
+REDIRECT_URI = os.getenv("REDIRECT_URI", "http://127.0.0.1/")
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
+
 
 fyers = fyersModel.FyersModel(client_id=client_id, token=access_token)
 
