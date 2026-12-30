@@ -11,12 +11,16 @@ import requests
 # ==============================
 # 🔐 CONFIGURATION & CREDENTIALS
 # ==============================
-CLIENT_ID = "ZU83F7JOUF-100"
-SECRET_KEY = "E4DNL4PWES"
-REDIRECT_URI = "http://127.0.0.1/"
+from dotenv import load_dotenv
 
-BOT_TOKEN = "8754288196:AAHcpS-GETRT1Ox0QzpnNJMrxoGQuStu6YM"
-CHAT_ID = "1919930783"
+load_dotenv()
+
+CLIENT_ID = os.getenv("CLIENT_ID")
+SECRET_KEY = os.getenv("SECRET_KEY")
+REDIRECT_URI = os.getenv("REDIRECT_URI", "http://127.0.0.1/")
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
 
 # Define IST timezone
 IST = pytz.timezone("Asia/Kolkata")
