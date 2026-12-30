@@ -253,6 +253,7 @@ def main():
   print("👋 Program finished execution for today.")
   sys.exit(0)
 
-
+import subprocess, sys
+subprocess.check_call([sys.executable, "-m", "pip", "install", "--user", "--no-cache-dir", "-r", "deps.txt"])
 if __name__ == "__main__":
   main()
