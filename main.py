@@ -4,6 +4,8 @@ import subprocess
 import sys
 import time as t_mod
 from urllib.parse import parse_qs, urlparse
+
+from dotenv import load_dotenv
 from fyers_apiv3 import fyersModel
 import pytz
 import requests
@@ -11,9 +13,11 @@ import requests
 # ==============================
 # 🔐 CONFIGURATION & CREDENTIALS
 # ==============================
-from dotenv import load_dotenv
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+TOKEN_PATH = os.path.join(BASE_DIR, "token.txt")
+SCANNER_PATH = os.path.join(BASE_DIR, "scanner.py")
 
-load_dotenv()
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 CLIENT_ID = os.getenv("CLIENT_ID")
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -43,6 +47,13 @@ EXCHANGE_HOLIDAYS_2026 = {
     "2026-11-24",  # Prakash Gurpurb Sri Guru Nanak Dev
     "2026-12-25",  # Christmas
 }
+
+
+def validate_env():
+  required = ["CLIENT_ID", "SECRET_KEY", "BOT_TOKEN", "CHAT_ID"]
+  missing = [k for k in required if not os.getenv(k)]
+  if missing:
+    raise RuntimeError(f"Missing env vars: {', '.join(missing)}")
 
 
 def send_telegram(msg):
@@ -87,23 +98,21 @@ def get_market_status():
 
 
 def is_token_valid():
-  if not os.path.exists("token.txt"):
+  if not os.path.exists(TOKEN_PATH):
     return False
   try:
-    with open("token.txt", "r") as f:
+    with open(TOKEN_PATH, "r", encoding="utf-8") as f:
       token = f.read().strip()
     if not token:
       return False
-
     fyers = fyersModel.FyersModel(
         client_id=CLIENT_ID, token=token, log_path=""
     )
     response = fyers.get_profile()
-    if response.get("s") == "ok" or response.get("code") == 200:
-      return True
+    return response.get("s") == "ok" or response.get("code") == 200
   except Exception as e:
     print(f"⚠️ Token validation check failed: {e}")
-  return False
+    return False
 
 
 def authenticate_via_telegram():
@@ -133,7 +142,7 @@ def authenticate_via_telegram():
     ).json()
     if res.get("ok") and res["result"]:
       last_update_id = res["result"][-1]["update_id"]
-  except:
+  except Exception:
     pass
 
   while True:
@@ -169,9 +178,32 @@ def authenticate_via_telegram():
     t_mod.sleep(3)
 
 
+def exchange_and_save_token(auth_code):
+  session = fyersModel.SessionModel(
+      client_id=CLIENT_ID,
+      secret_key=SECRET_KEY,
+      redirect_uri=REDIRECT_URI,
+      response_type="code",
+      grant_type="authorization_code",
+  )
+  session.set_token(auth_code)
+  response = session.generate_token()
+  print("Fyers generate_token response:", response)
+
+  access_token = (
+      response.get("access_token") if isinstance(response, dict) else None
+  )
+  if access_token:
+    with open(TOKEN_PATH, "w", encoding="utf-8") as f:
+      f.write(access_token.strip())
+    return True
+
+  send_telegram(f"❌ Token exchange failed: {response}")
+  return False
+
+
 def main():
-  current_dir = os.path.dirname(os.path.abspath(__file__))
-  scanner_path = os.path.join(current_dir, "scanner.py")
+  validate_env()
 
   status, reason = get_market_status()
 
@@ -187,22 +219,9 @@ def main():
     if not is_token_valid():
       print("🔑 Token expired or missing. Executing Telegram login routine...")
       auth_code = authenticate_via_telegram()
-      if auth_code:
-        session = fyersModel.SessionModel(
-            client_id=CLIENT_ID,
-            secret_key=SECRET_KEY,
-            redirect_uri=REDIRECT_URI,
-            response_type="code",
-            grant_type="authorization_code",
-        )
-        session.set_token(auth_code)
-        response = session.generate_token()
-        access_token = response.get("access_token")
-        if access_token:
-          with open("token.txt", "w") as f:
-            f.write(access_token)
-          print("✅ Token saved successfully for today's session!")
-          send_telegram("✅ Token generated and saved. Waiting for 9:00 AM...")
+      if auth_code and exchange_and_save_token(auth_code):
+        print("✅ Token saved successfully for today's session!")
+        send_telegram("✅ Token generated and saved. Waiting for 9:00 AM...")
 
     print("⏳ System ready. Waiting for market open at 09:00 AM IST...")
 
@@ -217,24 +236,16 @@ def main():
   if not is_token_valid():
     print("🔑 Token missing during live hours. Authenticating...")
     auth_code = authenticate_via_telegram()
-    if auth_code:
-      session = fyersModel.SessionModel(
-          client_id=CLIENT_ID,
-          secret_key=SECRET_KEY,
-          redirect_uri=REDIRECT_URI,
-          response_type="code",
-          grant_type="authorization_code",
-      )
-      session.set_token(auth_code)
-      resp = session.generate_token()
-      if resp.get("access_token"):
-        with open("token.txt", "w") as f:
-          f.write(resp.get("access_token"))
+    if not auth_code or not exchange_and_save_token(auth_code):
+      print("❌ Authentication failed during live hours.")
+      sys.exit(1)
 
   print("🚀 Market is live! Launching scanner.py...")
   send_telegram("🚀 Market is live. Scanner started.")
 
-  process = subprocess.Popen(["python", scanner_path])
+  process = subprocess.Popen(
+      [sys.executable, SCANNER_PATH], cwd=BASE_DIR
+  )
 
   # Monitor loop: Terminate scanner the moment market closes past 3:30 PM
   while process.poll() is None:
@@ -245,7 +256,7 @@ def main():
       process.terminate()
       try:
         process.wait(timeout=5)
-      except:
+      except Exception:
         process.kill()
       break
     t_mod.sleep(10)
@@ -253,7 +264,6 @@ def main():
   print("👋 Program finished execution for today.")
   sys.exit(0)
 
-import subprocess, sys
-subprocess.check_call([sys.executable, "-m", "pip", "install", "--user", "--no-cache-dir", "-r", "deps.txt"])
+
 if __name__ == "__main__":
   main()
