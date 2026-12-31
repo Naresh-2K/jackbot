@@ -116,14 +116,14 @@ def is_token_valid():
 
 
 def authenticate_via_telegram():
-  session = fyersModel.SessionModel(
+  session_fyers = fyersModel.SessionModel(
       client_id=CLIENT_ID,
       secret_key=SECRET_KEY,
       redirect_uri=REDIRECT_URI,
       response_type="code",
       grant_type="authorization_code",
   )
-  auth_url = session.generate_authcode()
+  auth_url = session_fyers.generate_authcode()
 
   print("📤 Sending login URL to Telegram...")
   send_telegram(
@@ -135,48 +135,75 @@ def authenticate_via_telegram():
   )
 
   print("⏳ Waiting for you to reply with the redirect URL on Telegram...")
+
+  http = requests.Session()
   last_update_id = None
+  consecutive_errors = 0
+
+  # Drain/seed offset so we don't re-read stale messages
   try:
-    res = requests.get(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates", timeout=5
+    res = http.get(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+        params={"timeout": 0},
+        timeout=(10, 15),
     ).json()
-    if res.get("ok") and res["result"]:
+    if res.get("ok") and res.get("result"):
       last_update_id = res["result"][-1]["update_id"]
   except Exception:
     pass
 
   while True:
+    params = {"timeout": 30}
+    if last_update_id is not None:
+      params["offset"] = last_update_id + 1
+
     try:
-      res = requests.get(
+      resp = http.get(
           f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
-          params={
-              "offset": last_update_id + 1 if last_update_id else None,
-              "timeout": 30,
-          },
-          timeout=35,
-      ).json()
+          params=params,
+          timeout=(10, 45),
+      )
+      resp.raise_for_status()
+      res = resp.json()
+      consecutive_errors = 0
 
       if res.get("ok"):
-        for upd in res["result"]:
+        for upd in res.get("result", []):
           last_update_id = upd["update_id"]
-          if "message" not in upd:
+          msg = upd.get("message") or upd.get("edited_message")
+          if not msg:
             continue
-          text = upd["message"].get("text", "").strip()
+
+          # Optional safety: ignore messages from other chats
+          if CHAT_ID and str(msg.get("chat", {}).get("id")) != str(CHAT_ID):
+            continue
+
+          text = (msg.get("text") or "").strip()
+          if not text:
+            continue
 
           if "auth_code=" in text:
             parsed_url = urlparse(text)
             query_params = parse_qs(parsed_url.query)
             if "auth_code" in query_params:
-              auth_code = query_params["auth_code"][0]
-            else:
-              auth_code = text.split("auth_code=")[1].split("&")[0]
-            return auth_code
-          elif len(text) > 20 and "=" not in text:
+              return query_params["auth_code"][0]
+            return text.split("auth_code=", 1)[1].split("&", 1)[0]
+          if len(text) > 20 and "=" not in text:
             return text
-    except Exception as e:
-      print("⚠️ Polling error:", e)
-    t_mod.sleep(3)
 
+    except requests.exceptions.ReadTimeout:
+      # Normal long-poll timeout when no message arrived; keep looping quietly
+      continue
+    except requests.exceptions.ConnectionError as e:
+      consecutive_errors += 1
+      print(f"⚠️ Polling connection reset ({consecutive_errors}): {e}")
+      http.close()
+      http = requests.Session()
+      t_mod.sleep(min(30, 2**consecutive_errors))
+    except Exception as e:
+      consecutive_errors += 1
+      print(f"⚠️ Polling error ({consecutive_errors}): {e}")
+      t_mod.sleep(min(30, 2 * consecutive_errors))
 
 def exchange_and_save_token(auth_code):
   session = fyersModel.SessionModel(
